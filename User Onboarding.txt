@@ -1,0 +1,113 @@
+#!/bin/bash
+
+# Script to onboard users based on a CSV file containing username, groupname, and shell.
+# Performs user creation, group assignment, home directory setup, and logs actions.
+#
+# Author: Jack Gundry
+# Date: 2025-08-01
+
+CSV_FILE="users.csv"
+LOG_FILE="/var/log/user_onboarding_audit.log"
+
+# Define log_message function
+log_message() {
+    echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" | tee -a "$LOG_FILE"
+}
+
+# Check if the CSV file exists
+if [ ! -f "$CSV_FILE" ]; then
+    echo "CSV file '$CSV_FILE' not found."
+    exit 1
+fi
+
+# Process each line in the CSV file
+while IFS=',' read -r username groupname usershell; do
+
+    # Skip empty or malformed lines
+    if [[ -z "$username" || -z "$groupname" || -z "$usershell" ]]; then
+        log_message "Skipping invalid line: $username, $groupname, $usershell"
+        continue
+    fi
+
+    # Check if group exists
+    if ! getent group "$groupname" >/dev/null 2>&1; then
+        log_message "Group $groupname does not exist - creating it"
+        if groupadd "$groupname"; then
+            log_message "Successfully created group $groupname"
+        else
+            log_message "ERROR: Failed to create group $groupname"
+            continue
+        fi
+    else
+        log_message "Group $groupname already exists"
+    fi
+
+    # Check if user exists
+    if getent passwd "$username" > /dev/null 2>&1; then
+        log_message "User '$username' exists - updating shell to '$usershell'"
+        if usermod -s "$usershell" "$username"; then
+            log_message "Shell updated successfully"
+        else
+            log_message "ERROR: Failed to update shell"
+        fi
+    else
+        log_message "Creating user '$username' with shell '$usershell'"
+        if useradd -m -s "$usershell" -g "$groupname" "$username"; then
+            log_message "User '$username' created successfully"
+        else
+            log_message "ERROR: Failed to create user '$username'"
+            continue
+        fi
+    fi
+
+    # Home directory setup
+    home_dir="/home/$username"
+    if [ -d "$home_dir" ]; then
+        log_message "Home directory $home_dir exists - fixing permissions"
+    else
+        log_message "Creating home directory $home_dir"
+        mkdir -p "$home_dir"
+    fi
+
+    if chown "$username:$groupname" "$home_dir"; then
+        log_message "Set ownership of $home_dir to $username:$groupname"
+    else
+        log_message "ERROR: Failed to set ownership of $home_dir"
+    fi
+
+    if chmod 700 "$home_dir"; then
+        log_message "Set permissions of $home_dir to 700"
+    else
+        log_message "ERROR: Failed to set permissions of $home_dir"
+    fi
+
+    # Project directory setup
+    project_dir="/opt/projects/$username"
+    if [ ! -d "/opt/projects" ]; then
+        mkdir -p "/opt/projects"
+        log_message "Created /opt/projects directory"
+    fi
+
+    if mkdir -p "$project_dir"; then
+        log_message "Created project directory $project_dir"
+    else
+        log_message "ERROR: Failed to create project directory $project_dir"
+        continue
+    fi
+
+    if chown "$username:$groupname" "$project_dir"; then
+        log_message "Set ownership of $project_dir to $username:$groupname"
+    else
+        log_message "ERROR: Failed to set ownership of $project_dir"
+    fi
+
+    if chmod 750 "$project_dir"; then
+        log_message "Set permissions of $project_dir to 750"
+    else
+        log_message "ERROR: Failed to set permissions of $project_dir"
+    fi
+
+    log_message "Completed processing user: $username"
+    log_message "---"
+
+done < "$CSV_FILE"
